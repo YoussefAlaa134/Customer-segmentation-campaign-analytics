@@ -1,0 +1,14 @@
+orders: parsed 5 date columns
+orders: status counts {'delivered': 96478, 'shipped': 1107, 'canceled': 625, 'unavailable': 609, 'invoiced': 314, 'processing': 301, 'created': 5, 'approved': 2}
+orders: 8 'delivered' orders without delivery date -> excluded from delivery metrics
+orders: 0 negative delivery times
+orders per month (head/tail): {'2016-09': 4, '2016-10': 324, '2016-12': 1, '2018-08': 6512, '2018-09': 16, '2018-10': 4}
+products: 610 missing category -> 'unknown'; 13 untranslated -> kept Portuguese name
+reviews: 551 extra reviews removed (1 per order kept, latest)
+payments: types {'credit_card': 76795, 'boleto': 19784, 'voucher': 5775, 'debit_card': 1529, 'not_defined': 3}
+payments: 9 zero-value rows, 3 'not_defined' -> removed
+items: price outliers >p99.9 = 105 (kept, real high-ticket items); max price 6735.0
+geolocation: 1,000,163 rows -> 19,015 (one centroid per zip prefix)
+customers: 99,441 customer_id vs 96,096 real customers -> use customer_unique_id
+master order table: (99441, 28)
+orders without items: 775 (mostly canceled/unavailable) ; without payment: 4

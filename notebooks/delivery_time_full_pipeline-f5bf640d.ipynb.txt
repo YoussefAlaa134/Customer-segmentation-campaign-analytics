@@ -1,0 +1,1052 @@
+{
+ "cells": [
+  {
+   "cell_type": "markdown",
+   "id": "4c2f72d8",
+   "metadata": {},
+   "source": [
+    "# Olist delivery time - full pipeline\n",
+    "\n",
+    "One notebook for the whole project: data loading, exploratory charts, the five supervised\n",
+    "regression models, the model comparison, and the two clustering methods.\n",
+    "Team2 - Merola Atef and Yousef Alaa."
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "7eca263c",
+   "metadata": {},
+   "source": [
+    "## 1. Setup (shared)"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "60ed5e94",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "import numpy as np\n",
+    "import pandas as pd\n",
+    "import matplotlib.pyplot as plt\n",
+    "from sklearn.linear_model import LinearRegression\n",
+    "from sklearn.neighbors import KNeighborsRegressor\n",
+    "from sklearn.tree import DecisionTreeRegressor\n",
+    "from sklearn.ensemble import RandomForestRegressor\n",
+    "from sklearn.model_selection import train_test_split\n",
+    "from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score\n",
+    "from sklearn.cluster import KMeans, AgglomerativeClustering\n",
+    "from sklearn.decomposition import PCA\n",
+    "from sklearn.metrics import silhouette_score\n",
+    "from scipy.cluster.hierarchy import linkage, dendrogram\n",
+    "import xgboost as xgb\n",
+    "from google.colab import drive\n",
+    "\n",
+    "%matplotlib inline\n",
+    "\n",
+    "drive.mount('/content/drive')\n",
+    "\n",
+    "FOLDER = '/content/drive/MyDrive/Olist notebooks'\n",
+    "TARGET = 'delivery_days'\n",
+    "\n",
+    "train_raw = pd.read_csv(f'{FOLDER}/olist_train_unscaled.csv')\n",
+    "test_raw = pd.read_csv(f'{FOLDER}/olist_test_unscaled.csv')\n",
+    "train_scaled = pd.read_csv(f'{FOLDER}/olist_train_scaled.csv')\n",
+    "test_scaled = pd.read_csv(f'{FOLDER}/olist_test_scaled.csv')\n",
+    "\n",
+    "print('train (raw)   :', train_raw.shape)\n",
+    "print('test  (raw)   :', test_raw.shape)\n",
+    "print('train (scaled):', train_scaled.shape)\n",
+    "print('test  (scaled):', test_scaled.shape)\n",
+    "\n",
+    "# RAW files - tree models compare values to thresholds, no scaling needed\n",
+    "X_train, y_train = train_raw.drop(columns=TARGET), train_raw[TARGET]\n",
+    "X_test, y_test = test_raw.drop(columns=TARGET), test_raw[TARGET]\n",
+    "\n",
+    "# SCALED files - Linear Regression and KNN need same-scale features\n",
+    "X_train_s, y_train_s = train_scaled.drop(columns=TARGET), train_scaled[TARGET]\n",
+    "X_test_s, y_test_s = test_scaled.drop(columns=TARGET), test_scaled[TARGET]\n",
+    "\n",
+    "baseline_rmse = mean_squared_error(y_test, np.full(len(y_test), y_train.mean())) ** 0.5\n",
+    "print()\n",
+    "print(f'Baseline RMSE (predict the train mean): {baseline_rmse:.2f} days')\n",
+    "\n",
+    "results = {}"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "5b3a3bda",
+   "metadata": {},
+   "source": [
+    "## 2. Exploratory analysis - Yousef Alaa"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "0d75da5c",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "df = train_raw\n",
+    "\n",
+    "fig, axes = plt.subplots(2, 2, figsize=(14, 9))\n",
+    "\n",
+    "df['delivery_days'].clip(upper=60).hist(ax=axes[0,0], bins=50)\n",
+    "axes[0,0].set_title('delivery_days - target (clipped at 60)')\n",
+    "\n",
+    "df['num__payment_value'].clip(upper=600).hist(ax=axes[0,1], bins=50)\n",
+    "axes[0,1].set_title('payment value R$ (clipped at 600)')\n",
+    "\n",
+    "df['num__freight'].clip(upper=100).hist(ax=axes[1,0], bins=50)\n",
+    "axes[1,0].set_title('freight R$ (clipped at 100)')\n",
+    "\n",
+    "df['num__est_days'].hist(ax=axes[1,1], bins=50)\n",
+    "axes[1,1].set_title('estimated delivery days')\n",
+    "\n",
+    "plt.tight_layout()\n",
+    "plt.show()"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "992da40d",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "state_cols = [c for c in df.columns if c.startswith('cat__customer_state_')]\n",
+    "state = df[state_cols].idxmax(axis=1).str.replace('cat__customer_state_', '')\n",
+    "by_state = df.groupby(state)['delivery_days'].mean().sort_values(ascending=False)\n",
+    "\n",
+    "by_state.head(12).plot(kind='bar', figsize=(10, 4))\n",
+    "plt.ylabel('avg delivery days')\n",
+    "plt.title('Slowest states (avg delivery days)')\n",
+    "plt.show()\n",
+    "\n",
+    "print('Fastest states:')\n",
+    "print(by_state.tail(5).round(1).to_string())"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "98b4fc79",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "sample = df.sample(3000, random_state=42)\n",
+    "plt.scatter(sample['num__est_days'], sample['delivery_days'], alpha=0.2, s=8)\n",
+    "plt.plot([0, 60], [0, 60], color='red', label='on estimate')\n",
+    "plt.xlabel('estimated days'); plt.ylabel('actual days')\n",
+    "plt.title('Estimated vs actual delivery days')\n",
+    "plt.legend()\n",
+    "plt.show()\n",
+    "\n",
+    "early_pct = (df['delivery_days'] < df['num__est_days']).mean() * 100\n",
+    "print(f'{early_pct:.0f}% of orders arrive earlier than the estimate')"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "adf5a3d7",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "plt.scatter(sample['num__freight'], sample['delivery_days'], alpha=0.2, s=8)\n",
+    "plt.xlabel('freight R$'); plt.ylabel('delivery days')\n",
+    "plt.title('Freight vs delivery days')\n",
+    "plt.xlim(0, 150)\n",
+    "plt.show()\n",
+    "\n",
+    "print('correlation:', round(df['num__freight'].corr(df['delivery_days']), 2))"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "0212a03c",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "fig, axes = plt.subplots(1, 2, figsize=(14, 4.5))\n",
+    "\n",
+    "df.groupby(df['num__purch_m'].astype(int))['delivery_days'].count().plot(kind='bar', ax=axes[0])\n",
+    "axes[0].set_title('orders per month, all years pooled (2016-2018)')\n",
+    "axes[0].set_xlabel('month')\n",
+    "\n",
+    "pay_cols = [c for c in df.columns if c.startswith('cat__main_payment_')]\n",
+    "pay = df[pay_cols].idxmax(axis=1).str.replace('cat__main_payment_', '')\n",
+    "pay.value_counts().plot(kind='bar', ax=axes[1], color='green')\n",
+    "axes[1].set_title('main payment method')\n",
+    "\n",
+    "plt.tight_layout()\n",
+    "plt.show()"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "b8afed83",
+   "metadata": {},
+   "source": [
+    "## 3. Linear Regression - Merola Atef"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "a8533445",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "model = LinearRegression()\n",
+    "model.fit(X_train_s, y_train_s)\n",
+    "print('trained on', X_train_s.shape[0], 'orders,', X_train_s.shape[1], 'features')"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "625611b9",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "pred = model.predict(X_test_s)\n",
+    "pred_train = model.predict(X_train_s)\n",
+    "\n",
+    "rmse = mean_squared_error(y_test_s, pred) ** 0.5\n",
+    "mae = mean_absolute_error(y_test_s, pred)\n",
+    "r2 = r2_score(y_test_s, pred)\n",
+    "\n",
+    "print(f'Test RMSE : {rmse:.2f} days')\n",
+    "print(f'Test MAE  : {mae:.2f} days')\n",
+    "print(f'Test R2   : {r2:.3f}')\n",
+    "print(f'Train RMSE: {mean_squared_error(y_train_s, pred_train) ** 0.5:.2f} days')\n",
+    "\n",
+    "results['Linear Regression'] = {'settings': 'all 67 features', 'rmse': rmse, 'mae': mae, 'r2': r2}"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "6ae308aa",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "plt.scatter(y_test_s, pred, alpha=0.1, s=5)\n",
+    "plt.plot([0, 60], [0, 60], color='red')\n",
+    "plt.xlabel('Actual delivery days'); plt.ylabel('Predicted')\n",
+    "plt.title('Linear Regression: actual vs predicted (test)')\n",
+    "plt.show()"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "0d0f4636",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "coef = pd.Series(model.coef_, index=X_train_s.columns).sort_values()\n",
+    "top = pd.concat([coef.head(8), coef.tail(8)])\n",
+    "top.plot(kind='barh', figsize=(8, 6))\n",
+    "plt.title('Strongest coefficients (days per 1 std of the feature)')\n",
+    "plt.axvline(0, color='black', linewidth=0.8)\n",
+    "plt.show()"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "3cecb217",
+   "metadata": {},
+   "source": [
+    "## 4. K-Nearest Neighbors - Yousef Alaa"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "6673ea09",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "X_sub, X_val, y_sub, y_val = train_test_split(X_train_s, y_train_s, test_size=0.2, random_state=42)\n",
+    "\n",
+    "k_scores = []\n",
+    "for k in (3, 5, 10, 20, 50):\n",
+    "    knn = KNeighborsRegressor(n_neighbors=k, n_jobs=-1)\n",
+    "    knn.fit(X_sub, y_sub)\n",
+    "    val_rmse = mean_squared_error(y_val, knn.predict(X_val)) ** 0.5\n",
+    "    k_scores.append((k, val_rmse))\n",
+    "    print(f'k={k:2d} -> validation RMSE {val_rmse:.3f}')\n",
+    "\n",
+    "best_k, best_rmse = min(k_scores, key=lambda t: t[1])\n",
+    "print()\n",
+    "print(f'Best k = {best_k} (validation RMSE {best_rmse:.3f})')"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "5f1c255c",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "ks, rmses = zip(*k_scores)\n",
+    "plt.plot(ks, rmses, 'o-')\n",
+    "plt.xlabel('k (neighbors)'); plt.ylabel('Validation RMSE (days)')\n",
+    "plt.title('Choosing k')\n",
+    "plt.show()"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "f8956671",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "model = KNeighborsRegressor(n_neighbors=best_k, n_jobs=-1)\n",
+    "model.fit(X_train_s, y_train_s)\n",
+    "pred = model.predict(X_test_s)\n",
+    "\n",
+    "rmse = mean_squared_error(y_test_s, pred) ** 0.5\n",
+    "mae = mean_absolute_error(y_test_s, pred)\n",
+    "r2 = r2_score(y_test_s, pred)\n",
+    "\n",
+    "print(f'Test RMSE: {rmse:.2f} days')\n",
+    "print(f'Test MAE : {mae:.2f} days')\n",
+    "print(f'Test R2  : {r2:.3f}')\n",
+    "\n",
+    "results['KNN'] = {'settings': f'k = {best_k}', 'rmse': rmse, 'mae': mae, 'r2': r2}"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "63106f3b",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "plt.scatter(y_test_s, pred, alpha=0.1, s=5)\n",
+    "plt.plot([0, 60], [0, 60], color='red')\n",
+    "plt.xlabel('Actual delivery days'); plt.ylabel('Predicted')\n",
+    "plt.title('KNN: actual vs predicted (test)')\n",
+    "plt.show()"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "f6ef2b85",
+   "metadata": {},
+   "source": [
+    "## 5. Decision Tree - Yousef Alaa"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "68ba41f6",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "model = DecisionTreeRegressor(max_depth=10, random_state=42)\n",
+    "model.fit(X_train, y_train)\n",
+    "print('trained on', X_train.shape[0], 'orders,', X_train.shape[1], 'features')\n",
+    "print('depth:', model.get_depth(), ' leaves:', model.get_n_leaves())"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "96fabe68",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "pred = model.predict(X_test)\n",
+    "\n",
+    "rmse = mean_squared_error(y_test, pred) ** 0.5\n",
+    "mae = mean_absolute_error(y_test, pred)\n",
+    "r2 = r2_score(y_test, pred)\n",
+    "\n",
+    "print(f'Test RMSE : {rmse:.2f} days')\n",
+    "print(f'Test MAE  : {mae:.2f} days')\n",
+    "print(f'Test R2   : {r2:.3f}')\n",
+    "print(f'Train RMSE: {mean_squared_error(y_train, model.predict(X_train)) ** 0.5:.2f} days')\n",
+    "\n",
+    "results['Decision Tree'] = {'settings': 'max_depth 10', 'rmse': rmse, 'mae': mae, 'r2': r2}"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "9a4cf2e7",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "plt.scatter(y_test, pred, alpha=0.1, s=5)\n",
+    "plt.plot([0, 60], [0, 60], color='red')\n",
+    "plt.xlabel('Actual delivery days'); plt.ylabel('Predicted')\n",
+    "plt.title('Decision Tree: actual vs predicted (test)')\n",
+    "plt.show()"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "2d630e8c",
+   "metadata": {},
+   "source": [
+    "## 6. Random Forest - Yousef Alaa"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "2093f9a5",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "model = RandomForestRegressor(n_estimators=100, random_state=42, n_jobs=-1)\n",
+    "model.fit(X_train, y_train)\n",
+    "print('trained on', X_train.shape[0], 'orders,', X_train.shape[1], 'features')"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "e7001892",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "pred = model.predict(X_test)\n",
+    "\n",
+    "rmse = mean_squared_error(y_test, pred) ** 0.5\n",
+    "mae = mean_absolute_error(y_test, pred)\n",
+    "r2 = r2_score(y_test, pred)\n",
+    "\n",
+    "print(f'Test RMSE : {rmse:.2f} days')\n",
+    "print(f'Test MAE  : {mae:.2f} days')\n",
+    "print(f'Test R2   : {r2:.3f}')\n",
+    "print(f'Train RMSE: {mean_squared_error(y_train, model.predict(X_train)) ** 0.5:.2f} days')\n",
+    "\n",
+    "results['Random Forest'] = {'settings': '100 trees, default settings', 'rmse': rmse, 'mae': mae, 'r2': r2}"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "cdd79781",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "plt.scatter(y_test, pred, alpha=0.1, s=5)\n",
+    "plt.plot([0, 60], [0, 60], color='red')\n",
+    "plt.xlabel('Actual delivery days'); plt.ylabel('Predicted')\n",
+    "plt.title('Random Forest: actual vs predicted (test)')\n",
+    "plt.show()"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "f0554dfd",
+   "metadata": {},
+   "source": [
+    "## 7. XGBoost - Merola Atef"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "8c2a9da6",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "default_model = xgb.XGBRegressor(random_state=42, n_jobs=-1)\n",
+    "default_model.fit(X_train, y_train)\n",
+    "pred_default = default_model.predict(X_test)\n",
+    "print(f'Default XGBoost - test RMSE: {mean_squared_error(y_test, pred_default) ** 0.5:.2f} days')"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "0ba75d68",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "X_sub, X_val, y_sub, y_val = train_test_split(X_train, y_train, test_size=0.2, random_state=42)\n",
+    "\n",
+    "xgb_scores = []\n",
+    "for depth in (4, 6, 8):\n",
+    "    for lr in (0.05, 0.1):\n",
+    "        for n in (300, 600):\n",
+    "            m = xgb.XGBRegressor(n_estimators=n, max_depth=depth, learning_rate=lr,\n",
+    "                                 subsample=0.8, colsample_bytree=0.8,\n",
+    "                                 random_state=42, n_jobs=-1)\n",
+    "            m.fit(X_sub, y_sub)\n",
+    "            val_rmse = mean_squared_error(y_val, m.predict(X_val)) ** 0.5\n",
+    "            xgb_scores.append((val_rmse, depth, lr, n))\n",
+    "            print(f'max_depth={depth} learning_rate={lr} n_estimators={n} -> validation RMSE {val_rmse:.3f}')\n",
+    "\n",
+    "best_rmse_xgb, best_depth, best_lr, best_n = min(xgb_scores)\n",
+    "print()\n",
+    "print(f'Best: max_depth={best_depth}, learning_rate={best_lr}, n_estimators={best_n} (RMSE {best_rmse_xgb:.3f})')"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "b8e2e266",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "model = xgb.XGBRegressor(n_estimators=best_n, max_depth=best_depth, learning_rate=best_lr,\n",
+    "                         subsample=0.8, colsample_bytree=0.8, random_state=42, n_jobs=-1)\n",
+    "model.fit(X_train, y_train)\n",
+    "\n",
+    "# kept for the demo interface at the end of the notebook\n",
+    "final_xgb = model\n",
+    "pred = model.predict(X_test)\n",
+    "\n",
+    "rmse = mean_squared_error(y_test, pred) ** 0.5\n",
+    "mae = mean_absolute_error(y_test, pred)\n",
+    "r2 = r2_score(y_test, pred)\n",
+    "\n",
+    "print(f'Test RMSE : {rmse:.2f} days')\n",
+    "print(f'Test MAE  : {mae:.2f} days')\n",
+    "print(f'Test R2   : {r2:.3f}')\n",
+    "print(f'Train RMSE: {mean_squared_error(y_train, model.predict(X_train)) ** 0.5:.2f} days')\n",
+    "\n",
+    "results['XGBoost'] = {'settings': f'max_depth {best_depth}, learning_rate {best_lr}, n_estimators {best_n}',\n",
+    "                      'rmse': rmse, 'mae': mae, 'r2': r2}"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "aac184b3",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "fig, axes = plt.subplots(1, 2, figsize=(13, 4.5))\n",
+    "axes[0].scatter(y_test, pred, alpha=0.1, s=5)\n",
+    "lo = min(y_test.min(), pred.min())\n",
+    "hi = max(y_test.max(), pred.max())\n",
+    "axes[0].plot([lo, hi], [lo, hi], color='red')\n",
+    "axes[0].set_xlabel('Actual delivery days'); axes[0].set_ylabel('Predicted')\n",
+    "axes[0].set_title('XGBoost: actual vs predicted (test)')\n",
+    "\n",
+    "errors = pred - y_test\n",
+    "axes[1].hist(errors, bins=60, log=True)\n",
+    "axes[1].set_title('Prediction errors (days, log count)')\n",
+    "axes[1].set_xlabel('predicted - actual')\n",
+    "plt.tight_layout()\n",
+    "plt.show()"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "1d999c41",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "imp = pd.Series(model.feature_importances_, index=X_train.columns).sort_values(ascending=False)\n",
+    "imp.head(12).plot(kind='barh', figsize=(8, 5))\n",
+    "plt.gca().invert_yaxis()\n",
+    "plt.title('XGBoost feature importances (top 12)')\n",
+    "plt.show()"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "5bfd09e4",
+   "metadata": {},
+   "source": [
+    "## 8. Model comparison - Merola Atef"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "8517c57e",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "comparison = pd.DataFrame({\n",
+    "    name: {'Settings': r['settings'], 'Test RMSE': r['rmse'], 'Test MAE': r['mae'], 'Test R2': r['r2']}\n",
+    "    for name, r in results.items()\n",
+    "}).T\n",
+    "\n",
+    "comparison.loc['Baseline (train mean)'] = {'Settings': 'n/a', 'Test RMSE': baseline_rmse,\n",
+    "                                           'Test MAE': np.nan, 'Test R2': np.nan}\n",
+    "\n",
+    "comparison['Test RMSE'] = comparison['Test RMSE'].astype(float).round(2)\n",
+    "comparison['Test MAE'] = comparison['Test MAE'].astype(float).round(2)\n",
+    "comparison['Test R2'] = comparison['Test R2'].astype(float).round(3)\n",
+    "comparison = comparison.sort_values('Test RMSE')\n",
+    "\n",
+    "print(comparison.to_string())"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "efc846c5",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "order = comparison['Test RMSE'].astype(float).sort_values(ascending=False)\n",
+    "colors = ['#c44e52' if 'Baseline' in name else '#4c72b0' for name in order.index]\n",
+    "\n",
+    "fig, ax = plt.subplots(figsize=(8, 4))\n",
+    "ax.barh(order.index, order.values, color=colors)\n",
+    "for i, v in enumerate(order.values):\n",
+    "    ax.text(v + 0.05, i, f'{v:.2f}', va='center')\n",
+    "ax.set_xlabel('Test RMSE (days)')\n",
+    "ax.set_xlim(0, order.values.max() * 1.12)\n",
+    "ax.set_title('Test RMSE by model')\n",
+    "plt.tight_layout()\n",
+    "plt.show()"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "3afd7612",
+   "metadata": {},
+   "source": [
+    "## 9. K-Means clustering - Merola Atef"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "f0e03004",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "raw = train_raw\n",
+    "y = train_scaled[TARGET]\n",
+    "\n",
+    "# zip code prefix is an identifier, not a measurement - left out of the distances\n",
+    "X = train_scaled.drop(columns=[TARGET, 'num__customer_zip_code_prefix'])\n",
+    "\n",
+    "# same rows in the same order - the unscaled file is only used for readable units in the profiles\n",
+    "assert (raw[TARGET].values == y.values).all()\n",
+    "print('clustering features:', X.shape[1])"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "02c8579b",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "ks = list(range(2, 11))\n",
+    "models, inertia = {}, []\n",
+    "\n",
+    "for k in ks:\n",
+    "    models[k] = KMeans(n_clusters=k, n_init=10, random_state=42).fit(X)\n",
+    "    inertia.append(models[k].inertia_)\n",
+    "    print(f'k={k:2d}  WCSS={models[k].inertia_:,.0f}')\n",
+    "\n",
+    "plt.figure(figsize=(7, 4))\n",
+    "plt.plot(ks, inertia, 'o-')\n",
+    "plt.xlabel('k')\n",
+    "plt.ylabel('Within-cluster sum of squares')\n",
+    "plt.title('K-Means: elbow curve')\n",
+    "plt.show()"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "f3c11eb2",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "sample = X.sample(n=5000, random_state=42)\n",
+    "\n",
+    "scores = {}\n",
+    "for k in ks:\n",
+    "    scores[k] = silhouette_score(sample, models[k].predict(sample))\n",
+    "    print(f'k={k:2d}  silhouette={scores[k]:.3f}')\n",
+    "\n",
+    "best_k = max(scores, key=scores.get)\n",
+    "print(f'\\nchosen k = {best_k}  (silhouette {scores[best_k]:.3f})')\n",
+    "\n",
+    "plt.figure(figsize=(7, 4))\n",
+    "plt.plot(ks, [scores[k] for k in ks], 'o-')\n",
+    "plt.axvline(best_k, color='red', ls='--', label=f'chosen k = {best_k}')\n",
+    "plt.xlabel('k')\n",
+    "plt.ylabel('Silhouette score (5,000-order sample)')\n",
+    "plt.title('K-Means: silhouette score by k')\n",
+    "plt.legend()\n",
+    "plt.show()"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "e942f5f3",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "km = KMeans(n_clusters=best_k, n_init=10, random_state=42).fit(X)\n",
+    "km_labels = pd.Series(km.labels_, index=X.index, name='kmeans_cluster')\n",
+    "\n",
+    "print(km_labels.value_counts().sort_index().to_string())\n",
+    "print()\n",
+    "print(y.groupby(km_labels).agg(['count', 'mean', 'median']).round(2).to_string())"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "e087196f",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "pca = PCA(n_components=2, random_state=42).fit(X)\n",
+    "pcs = pd.DataFrame(pca.transform(X), columns=['PC1', 'PC2'], index=X.index)\n",
+    "var = pca.explained_variance_ratio_\n",
+    "print('explained variance:', np.round(var, 3))\n",
+    "\n",
+    "plt.figure(figsize=(7, 5))\n",
+    "for c in km_labels.value_counts().index:\n",
+    "    idx = km_labels.index[km_labels == c]\n",
+    "    plt.scatter(pcs.loc[idx, 'PC1'], pcs.loc[idx, 'PC2'], s=2, alpha=0.15,\n",
+    "                color=plt.cm.tab10(c), label=f'cluster {c}: {len(idx):,} orders')\n",
+    "plt.xlabel(f'PC1 ({var[0]:.1%})')\n",
+    "plt.ylabel(f'PC2 ({var[1]:.1%})')\n",
+    "plt.title(f'K-Means: clusters in PCA space (k={best_k})')\n",
+    "plt.legend(markerscale=6)\n",
+    "plt.show()"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "8c1e7fab",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "def profile(labels, title):\n",
+    "    d = pd.DataFrame({\n",
+    "        'cluster': labels,\n",
+    "        'delivery_days': y.loc[labels.index],\n",
+    "        'est_days': raw.loc[labels.index, 'num__est_days'],\n",
+    "        'freight': raw.loc[labels.index, 'num__freight'],\n",
+    "        'payment_value': raw.loc[labels.index, 'num__payment_value'],\n",
+    "        'items_value': raw.loc[labels.index, 'num__items_value'],\n",
+    "        'n_items': raw.loc[labels.index, 'num__n_items'],\n",
+    "        'n_sellers': raw.loc[labels.index, 'num__n_sellers'],\n",
+    "        'in_sp': raw.loc[labels.index, 'cat__customer_state_SP'],\n",
+    "        'late': (y.loc[labels.index] > raw.loc[labels.index, 'num__est_days']).astype(int),\n",
+    "    })\n",
+    "    g = d.groupby('cluster')\n",
+    "    out = pd.DataFrame({\n",
+    "        'orders': g.size(),\n",
+    "        'share_%': (g.size() / len(d) * 100).round(1),\n",
+    "        'delivery_days_mean': g['delivery_days'].mean().round(2),\n",
+    "        'delivery_days_median': g['delivery_days'].median().round(1),\n",
+    "        'est_days': g['est_days'].mean().round(1),\n",
+    "        'freight': g['freight'].mean().round(1),\n",
+    "        'payment_value': g['payment_value'].mean().round(0),\n",
+    "        'items_value': g['items_value'].mean().round(0),\n",
+    "        'n_items': g['n_items'].mean().round(2),\n",
+    "        'n_sellers': g['n_sellers'].mean().round(2),\n",
+    "        'share_in_SP_%': (g['in_sp'].mean() * 100).round(1),\n",
+    "        'delivered_late_%': (g['late'].mean() * 100).round(1),\n",
+    "    })\n",
+    "    print(title)\n",
+    "    print(out.to_string())\n",
+    "    return out\n",
+    "\n",
+    "prof_km = profile(km_labels, f'K-Means profile (k={best_k})')\n",
+    "\n",
+    "plt.figure(figsize=(6, 4))\n",
+    "prof_km['delivery_days_mean'].plot(kind='bar', color='#4c72b0')\n",
+    "for i, v in enumerate(prof_km['delivery_days_mean']):\n",
+    "    plt.text(i, v + 0.15, f'{v:.1f}', ha='center')\n",
+    "plt.xlabel('cluster')\n",
+    "plt.ylabel('Mean delivery days')\n",
+    "plt.title('K-Means: mean delivery days per cluster')\n",
+    "plt.show()"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "aa7bf76a",
+   "metadata": {},
+   "source": [
+    "## 10. Hierarchical clustering, Ward linkage - Yousef Alaa"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "ec44f8ca",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "# Ward builds a full tree, so memory grows with n^2 - clustered on a 5,000-order sample\n",
+    "sample = X.sample(n=5000, random_state=42)\n",
+    "print('sample:', sample.shape)\n",
+    "\n",
+    "Z = linkage(sample.values, method='ward')\n",
+    "print('last 10 merge heights:', np.round(Z[-10:, 2], 1))\n",
+    "\n",
+    "plt.figure(figsize=(10, 4))\n",
+    "dendrogram(Z, truncate_mode='lastp', p=30, show_leaf_counts=True, no_labels=True)\n",
+    "plt.ylabel('Ward distance')\n",
+    "plt.title('Ward: dendrogram (5,000-order sample, last 30 merges)')\n",
+    "plt.show()"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "138dbc12",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "scores = {}\n",
+    "for k in range(2, 11):\n",
+    "    ag = AgglomerativeClustering(n_clusters=k, linkage='ward').fit(sample)\n",
+    "    scores[k] = silhouette_score(sample, ag.labels_)\n",
+    "    sizes = np.sort(np.bincount(ag.labels_))[::-1].tolist()\n",
+    "    print(f'k={k:2d}  silhouette={scores[k]:.3f}  sizes={sizes}')\n",
+    "\n",
+    "ward_k = max(scores, key=scores.get)\n",
+    "print(f'\\nchosen cut = {ward_k} clusters  (silhouette {scores[ward_k]:.3f})')\n",
+    "\n",
+    "plt.figure(figsize=(7, 4))\n",
+    "plt.plot(list(scores), [scores[k] for k in scores], 'o-')\n",
+    "plt.axvline(ward_k, color='red', ls='--', label=f'chosen cut = {ward_k}')\n",
+    "plt.xlabel('clusters')\n",
+    "plt.ylabel('Silhouette score (5,000-order sample)')\n",
+    "plt.title('Ward: silhouette score by cut')\n",
+    "plt.legend()\n",
+    "plt.show()"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "3f2b8b5b",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "ward = AgglomerativeClustering(n_clusters=ward_k, linkage='ward').fit(sample)\n",
+    "ward_labels = pd.Series(ward.labels_, index=sample.index, name='ward_cluster')\n",
+    "\n",
+    "print(ward_labels.value_counts().sort_index().to_string())\n",
+    "print()\n",
+    "print(y.loc[sample.index].groupby(ward_labels).agg(['count', 'mean', 'median']).round(2).to_string())"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "bcb585d2",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "plt.figure(figsize=(7, 5))\n",
+    "for c in ward_labels.value_counts().index:\n",
+    "    idx = ward_labels.index[ward_labels == c]\n",
+    "    big = len(idx) > 500\n",
+    "    plt.scatter(pcs.loc[idx, 'PC1'], pcs.loc[idx, 'PC2'],\n",
+    "                s=3 if big else 25, alpha=0.3 if big else 0.9,\n",
+    "                color=plt.cm.tab10(c), label=f'cluster {c}: {len(idx):,} orders')\n",
+    "plt.xlabel(f'PC1 ({var[0]:.1%})')\n",
+    "plt.ylabel(f'PC2 ({var[1]:.1%})')\n",
+    "plt.title(f'Ward: clusters in PCA space (cut at {ward_k}, 5,000-order sample)')\n",
+    "plt.legend(markerscale=2)\n",
+    "plt.show()"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "f78113d5",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "prof_ward = profile(ward_labels, f'Ward profile (cut at {ward_k})')\n",
+    "\n",
+    "plt.figure(figsize=(6, 4))\n",
+    "prof_ward['delivery_days_mean'].plot(kind='bar', color='#dd8452')\n",
+    "for i, v in enumerate(prof_ward['delivery_days_mean']):\n",
+    "    plt.text(i, v + 0.15, f'{v:.1f}', ha='center')\n",
+    "plt.xlabel('cluster')\n",
+    "plt.ylabel('Mean delivery days')\n",
+    "plt.title('Ward: mean delivery days per cluster')\n",
+    "plt.show()"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "3c510475",
+   "metadata": {},
+   "source": [
+    "## 11. Demo interface - Merola Atef"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "f19f16aa",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "try:\n",
+    "    import gradio as gr\n",
+    "except ImportError:\n",
+    "    get_ipython().system('pip install -q gradio')\n",
+    "    import gradio as gr"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "d64c5b2f",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "FEATURES = list(X_train.columns)\n",
+    "XGB_RMSE = float(results['XGBoost']['rmse'])\n",
+    "\n",
+    "STATE_COLS = [c for c in FEATURES if c.startswith('cat__customer_state_')]\n",
+    "CATEGORY_COLS = [c for c in FEATURES if c.startswith('cat__top_category_')]\n",
+    "PAYMENT_COLS = [c for c in FEATURES if c.startswith('cat__main_payment_')]\n",
+    "\n",
+    "STATES = [c[len('cat__customer_state_'):] for c in STATE_COLS]\n",
+    "CATEGORIES = [c[len('cat__top_category_'):] for c in CATEGORY_COLS]\n",
+    "PAYMENTS = [c[len('cat__main_payment_'):] for c in PAYMENT_COLS]\n",
+    "\n",
+    "STATE_CHOICES = [(s, s) for s in STATES]\n",
+    "CATEGORY_CHOICES = [(c.replace('_', ' ').capitalize(), c) for c in CATEGORIES]\n",
+    "PAYMENT_CHOICES = [(p.replace('_', ' ').capitalize(), p) for p in PAYMENTS]\n",
+    "\n",
+    "NUM_COLS = [c for c in FEATURES if c.startswith('num__')]\n",
+    "state_of = train_raw[STATE_COLS].idxmax(axis=1).str.replace('cat__customer_state_', '')\n",
+    "\n",
+    "# defaults for what the user does not type = median order of the latest year in that state\n",
+    "recent = train_raw[train_raw['num__purch_year'] == train_raw['num__purch_year'].max()]\n",
+    "STATE_DEFAULTS = recent.groupby(state_of.loc[recent.index])[NUM_COLS].median()\n",
+    "FALLBACK_DEFAULTS = recent[NUM_COLS].median()\n",
+    "\n",
+    "def build_order(state, category, payment, est_days, freight, payment_value, installments, n_items):\n",
+    "    base = STATE_DEFAULTS.loc[state] if state in STATE_DEFAULTS.index else FALLBACK_DEFAULTS\n",
+    "    row = base.to_dict()\n",
+    "    row.update({\n",
+    "        'num__est_days': est_days,\n",
+    "        'num__freight': freight,\n",
+    "        'num__payment_value': payment_value,\n",
+    "        'num__items_value': max(payment_value - freight, 0.0),\n",
+    "        'num__max_installments': installments,\n",
+    "        'num__n_items': n_items,\n",
+    "    })\n",
+    "    for c in STATE_COLS + CATEGORY_COLS + PAYMENT_COLS:\n",
+    "        row[c] = 0\n",
+    "    row[f'cat__customer_state_{state}'] = 1\n",
+    "    row[f'cat__top_category_{category}'] = 1\n",
+    "    row[f'cat__main_payment_{payment}'] = 1\n",
+    "    return pd.DataFrame([row])[FEATURES]\n",
+    "\n",
+    "def typical_estimate(state):\n",
+    "    base = STATE_DEFAULTS.loc[state] if state in STATE_DEFAULTS.index else FALLBACK_DEFAULTS\n",
+    "    return int(round(base['num__est_days']))"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "24bdb936",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "def predict(state, category, payment, est_days, freight, payment_value, installments, n_items):\n",
+    "    order = build_order(state, category, payment, est_days, freight, payment_value,\n",
+    "                        installments, n_items)\n",
+    "    days = float(final_xgb.predict(order)[0])\n",
+    "    diff = days - est_days\n",
+    "    if diff <= 0:\n",
+    "        verdict = f'**{abs(diff):.1f} days earlier than the estimate**'\n",
+    "    else:\n",
+    "        verdict = f'**{diff:.1f} days later than the estimate**'\n",
+    "    return f\"\"\"## Predicted delivery: {days:.1f} days\n",
+    "Estimate on the order: {est_days:.0f} days\n",
+    "\n",
+    "{verdict}\n",
+    "\n",
+    "Typical model error: \u00b1{XGB_RMSE:.1f} days\"\"\""
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "f3711d97",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "SP_DEFAULTS = STATE_DEFAULTS.loc['SP']\n",
+    "\n",
+    "with gr.Blocks(title='Delivery time prediction') as demo:\n",
+    "    gr.Markdown('## Delivery time prediction')\n",
+    "    with gr.Row():\n",
+    "        with gr.Column():\n",
+    "            state_in = gr.Dropdown(STATE_CHOICES, value='SP', label='Customer state')\n",
+    "            category_in = gr.Dropdown(CATEGORY_CHOICES, value='bed_bath_table', label='Product category')\n",
+    "            payment_in = gr.Dropdown(PAYMENT_CHOICES, value='credit_card', label='Payment method')\n",
+    "            est_in = gr.Slider(1, 60, value=int(round(SP_DEFAULTS['num__est_days'])), step=1,\n",
+    "                               label='Estimated delivery days')\n",
+    "            freight_in = gr.Number(value=round(float(SP_DEFAULTS['num__freight']), 2), label='Freight (R$)')\n",
+    "            value_in = gr.Number(value=round(float(SP_DEFAULTS['num__payment_value']), 2), label='Order value (R$)')\n",
+    "            inst_in = gr.Slider(1, 12, value=int(round(SP_DEFAULTS['num__max_installments'])), step=1,\n",
+    "                                label='Installments')\n",
+    "            items_in = gr.Slider(1, 10, value=1, step=1, label='Items in the order')\n",
+    "            predict_btn = gr.Button('Predict delivery time', variant='primary')\n",
+    "        with gr.Column():\n",
+    "            result = gr.Markdown()\n",
+    "\n",
+    "    inputs = [state_in, category_in, payment_in, est_in, freight_in, value_in, inst_in, items_in]\n",
+    "    state_in.change(typical_estimate, inputs=state_in, outputs=est_in)\n",
+    "    predict_btn.click(predict, inputs=inputs, outputs=result)\n",
+    "    demo.load(predict, inputs=inputs, outputs=result)\n",
+    "\n",
+    "demo.launch(share=False, debug=False)"
+   ]
+  }
+ ],
+ "metadata": {
+  "kernelspec": {
+   "display_name": "Python 3",
+   "language": "python",
+   "name": "python3"
+  },
+  "language_info": {
+   "codemirror_mode": {
+    "name": "ipython",
+    "version": 3
+   },
+   "file_extension": ".py",
+   "mimetype": "text/x-python",
+   "name": "python",
+   "nbconvert_exporter": "python",
+   "pygments_lexer": "ipython3",
+   "version": "3.10.12"
+  },
+  "colab": {
+   "provenance": []
+  }
+ },
+ "nbformat": 4,
+ "nbformat_minor": 5
+}
